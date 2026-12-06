@@ -49,6 +49,24 @@ func (c *Client) UnfriendUser(userID string) error {
 	return nil
 }
 
+// UndoFriendRequest thu hồi lời mời kết bạn nick đã gửi (người kia chưa duyệt).
+func (c *Client) UndoFriendRequest(userID string) error {
+	userID = strings.TrimSpace(userID)
+	if userID == "" {
+		return errors.New("zalo-kit: thiếu mã người nhận lời mời")
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	api, err := c.guard()
+	if err != nil {
+		return err
+	}
+	if _, err = api.UndoFriendRequest(userID, "vi"); err != nil {
+		return fmt.Errorf("zalo-kit: thu hồi lời mời kết bạn: %w", err)
+	}
+	return nil
+}
+
 // BlockUser chặn một người.
 func (c *Client) BlockUser(userID string) error { return c.setBlock(userID, true) }
 
