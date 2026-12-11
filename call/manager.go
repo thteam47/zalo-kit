@@ -34,6 +34,8 @@ type Options struct {
 	RingTimeout time.Duration        // mặc định 60 s
 	// SelfShort trả uid ngắn của nick (userId trong profile) khi sự kiện cuộc gọi đến không mang theo.
 	SelfShort func() uint32
+	// SelfLong trả uid dài của nick — gọi nhóm loại chính mình khỏi danh sách mời.
+	SelfLong func() string
 }
 
 // Loại sự kiện gửi cho ứng dụng.
@@ -43,6 +45,9 @@ const (
 	EventConnecting = "connecting" // đã nhận lời, đang nối âm thanh
 	EventConnected  = "connected"
 	EventEnded      = "ended"
+	EventDialing    = "dialing"
+	// EventGroupRoster: gọi nhóm — danh sách người / ô hình đổi (trạng thái cuộc gọi không đổi).
+	EventGroupRoster = "roster"
 )
 
 // Lý do kết thúc.
@@ -71,6 +76,8 @@ type Event struct {
 	Error       string `json:"error,omitempty"`
 	DurationSec int64  `json:"durationSec,omitempty"`
 	At          int64  `json:"at"`
+	// Group có mặt khi đây là cuộc gọi nhóm (Peer = id hội thoại nhóm, PeerName = tên nhóm).
+	Group *GroupView `json:"group,omitempty"`
 }
 
 // Manager — các cuộc gọi của một nick.
@@ -81,6 +88,7 @@ type Manager struct {
 
 	mu        sync.Mutex
 	calls     map[uint32]*Call
+	groups    map[uint32]*GroupCall
 	selfShort atomic.Uint32
 }
 
@@ -92,7 +100,7 @@ func NewManager(sig Signaller, opt Options, onEvent func(Event)) *Manager {
 	if onEvent == nil {
 		onEvent = func(Event) {}
 	}
-	return &Manager{sig: sig, opt: opt, onEvent: onEvent, calls: map[uint32]*Call{}}
+	return &Manager{sig: sig, opt: opt, onEvent: onEvent, calls: map[uint32]*Call{}, groups: map[uint32]*GroupCall{}}
 }
 
 func (m *Manager) logf(format string, args ...any) {
@@ -125,9 +133,67 @@ func (m *Manager) Active() []*Call {
 
 // Close cúp mọi cuộc gọi (vd. khi nick đăng xuất).
 func (m *Manager) Close() {
-	for _, c := range m.Active() {
-		_ = c.Hangup()
+	for _, s := range m.Sessions() {
+		_ = s.Hangup()
 	}
+}
+
+// Session trả cuộc gọi (1-1 hoặc nhóm) đang hoạt động theo id; nil nếu không có.
+func (m *Manager) Session(callID string) Session {
+	id, err := strconv.ParseUint(callID, 10, 32)
+	if err != nil {
+		return nil
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if c := m.calls[uint32(id)]; c != nil {
+		return c
+	}
+	if g := m.groups[uint32(id)]; g != nil {
+		return g
+	}
+	return nil
+}
+
+// Sessions liệt kê mọi cuộc gọi chưa kết thúc (1-1 và nhóm).
+func (m *Manager) Sessions() []Session {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	out := make([]Session, 0, len(m.calls)+len(m.groups))
+	for _, c := range m.calls {
+		out = append(out, c)
+	}
+	for _, g := range m.groups {
+		out = append(out, g)
+	}
+	return out
+}
+
+func (m *Manager) busy() bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return len(m.calls)+len(m.groups) > 0
+}
+
+func (m *Manager) addGroup(g *GroupCall) {
+	m.mu.Lock()
+	m.groups[g.id] = g
+	m.mu.Unlock()
+}
+
+func (m *Manager) removeGroup(g *GroupCall) {
+	m.mu.Lock()
+	if m.groups[g.id] == g {
+		delete(m.groups, g.id)
+	}
+	m.mu.Unlock()
+}
+
+func (m *Manager) selfLong() string {
+	if m.opt.SelfLong != nil {
+		return m.opt.SelfLong()
+	}
+	return ""
 }
 
 func (m *Manager) add(c *Call) {
@@ -153,7 +219,7 @@ func (m *Manager) Dial(peer string, video bool) (*Call, error) {
 	if peer == "" {
 		return nil, fmt.Errorf("zalocall: thiếu người nhận")
 	}
-	if len(m.Active()) > 0 {
+	if m.busy() {
 		return nil, ErrBusy
 	}
 	c := newCall(m, zcall.NewCallID(), DirectionOut, peer)
@@ -165,6 +231,10 @@ func (m *Manager) Dial(peer string, video bool) (*Call, error) {
 
 // HandleVoip nhận một sự kiện socket `voip` của nick.
 func (m *Manager) HandleVoip(ev zcall.VoipEvent) {
+	if zcall.IsGroupAct(ev.Act) {
+		m.handleGroup(ev)
+		return
+	}
 	id64, err := strconv.ParseUint(ev.CallID, 10, 32)
 	if err != nil || id64 == 0 {
 		return
@@ -183,7 +253,7 @@ func (m *Manager) HandleVoip(ev zcall.VoipEvent) {
 	if ev.Act != zcall.ActRequest && ev.Act != zcall.ActRingRing {
 		return
 	}
-	if len(m.Active()) > 0 {
+	if m.busy() {
 		m.logf("bỏ qua cuộc gọi đến %d: đang bận", id)
 		return
 	}

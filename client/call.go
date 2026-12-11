@@ -32,6 +32,14 @@ func (c *Client) IMEI() string {
 	return c.imei
 }
 
+// SelfUID trả uid DÀI của chính nick (gọi nhóm loại mình khỏi danh sách mời).
+func (c *Client) SelfUID() string {
+	if c == nil || c.api == nil {
+		return ""
+	}
+	return c.api.UserID()
+}
+
 // OnVoip nhận sự kiện cuộc gọi qua socket (có người gọi tới, đổ chuông, nghe
 // máy, cúp…). Gắn lúc nào cũng được — zago đọc bộ nhận ở từng sự kiện. nil = bỏ.
 func (c *Client) OnVoip(fn func(zcall.VoipEvent)) {
