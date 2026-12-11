@@ -362,7 +362,7 @@ func (c *Call) finish(reason string, err error, notify bool) {
 		if connected {
 			dur = int64(time.Since(c.connectedAt).Seconds())
 		}
-		peerShort := c.peerShort
+		peerShort, session := c.peerShort, c.session
 		media, web, relay := c.media, c.web, c.relay
 		accepted := c.accepted
 		c.mu.Unlock()
@@ -382,16 +382,26 @@ func (c *Call) finish(reason string, err error, notify bool) {
 				_, _ = c.call(zcall.PathEndCall, zcall.EndCallPayload(c.peer, c.id, imei))
 			}
 		}
-		if c.dir == DirectionOut || connected {
-			status := zcall.LogStatusMissed
-			if connected {
-				status = zcall.LogStatusTalked
-			}
+		// logendcall là thứ khiến Zalo dựng bong bóng "Cuộc gọi … · X phút" trong
+		// hội thoại (cả hai phía). partner_id phải là uid DÀI của đối phương —
+		// gửi uid ngắn thì Zalo vẫn trả OK nhưng không có bong bóng nào.
+		// Cuộc gọi đến mà mình chưa nhấc (bên gọi huỷ / nghe ở máy khác) thì
+		// bên gọi tự ghi, mình không ghi trùng.
+		logStatus := 0
+		switch {
+		case reason == ReasonDeclined:
+			logStatus = zcall.LogStatusDeclined
+		case c.dir == DirectionOut && session != "", connected, accepted:
+			logStatus = zcall.LogStatusTalked
+		}
+		if logStatus != 0 {
 			partner := c.peer
-			if peerShort != 0 {
+			if partner == "" && peerShort != 0 {
 				partner = strconv.FormatUint(uint64(peerShort), 10)
 			}
-			_, _ = c.call(zcall.PathLogEndCall, zcall.LogEndCallPayload(c.id, partner, status, dur, c.dir == DirectionOut, imei))
+			if resp, err := c.call(zcall.PathLogEndCall, zcall.LogEndCallPayload(c.id, partner, logStatus, dur, c.dir == DirectionOut, imei)); err == nil {
+				c.m.logf("call %d logendcall status=%d %ds -> %v", c.id, logStatus, dur, resp)
+			}
 		}
 		c.cancel()
 		if media != nil {
