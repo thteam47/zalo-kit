@@ -1,0 +1,182 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Thử gọi Zalo</title>
+<style>
+  body{font-family:system-ui,sans-serif;max-width:520px;margin:32px auto;padding:0 16px;color:#1f2330}
+  h1{font-size:20px}
+  .card{border:1px solid #e3e5ec;border-radius:12px;padding:16px;margin:12px 0}
+  button{padding:8px 14px;border-radius:8px;border:1px solid #c9ccd6;background:#fff;cursor:pointer;margin-right:6px}
+  button.primary{background:#2f6bff;color:#fff;border-color:#2f6bff}
+  button.danger{background:#e5484d;color:#fff;border-color:#e5484d}
+  input{padding:8px;border-radius:8px;border:1px solid #c9ccd6;width:200px}
+  .muted{color:#6b7080;font-size:13px}
+  #log{font:12px/1.5 ui-monospace,monospace;background:#f6f7f9;border-radius:8px;padding:8px;max-height:220px;overflow:auto;white-space:pre-wrap}
+  img{width:220px}
+  #videos{display:flex;gap:8px;margin-top:8px}
+  #videos video{background:#111;border-radius:8px}
+  #remoteV{width:320px;height:240px}
+  #localV{width:120px;height:90px}
+</style>
+</head>
+<body>
+<h1>Thử gọi Zalo (dev)</h1>
+<div class="card" id="login"></div>
+<div class="card" id="dial" hidden>
+  <div>Gọi tới số điện thoại</div>
+  <p><input id="phone" placeholder="0912345678"> <button class="primary" id="callBtn">Gọi thoại</button> <button class="primary" id="videoBtn">Gọi video</button></p>
+  <div class="muted">Chỉ gọi số của chính anh/chị để thử.</div>
+</div>
+<div class="card" id="call" hidden>
+  <div id="callTitle"></div>
+  <p id="callState" class="muted"></p>
+  <p>
+    <button class="primary" id="acceptBtn" hidden>Nghe</button>
+    <button id="rejectBtn" hidden>Từ chối</button>
+    <button id="muteBtn" hidden>Tắt mic</button>
+    <button id="camBtn" hidden>Tắt camera</button>
+    <button class="danger" id="hangBtn" hidden>Cúp máy</button>
+  </p>
+  <div id="videos" hidden><video id="remoteV" autoplay playsinline></video><video id="localV" autoplay playsinline muted></video></div>
+</div>
+<audio id="remote" autoplay></audio>
+<div id="log"></div>
+<script>
+const $ = (id) => document.getElementById(id);
+const log = (m) => { $('log').textContent = new Date().toLocaleTimeString() + ' ' + m + '\n' + $('log').textContent; };
+async function api(path, body) {
+  const r = await fetch(path, { method: body === undefined ? 'GET' : 'POST', headers: { 'Content-Type': 'application/json' }, body: body === undefined ? undefined : JSON.stringify(body) });
+  const j = await r.json();
+  if (!r.ok) throw new Error(j.error || r.status);
+  return j;
+}
+let pc = null, stream = null, current = null, timer = null;
+
+async function newPeer(video) {
+  stream = await navigator.mediaDevices.getUserMedia({
+    audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+    video: video ? { width: { ideal: 640 }, height: { ideal: 480 }, frameRate: { ideal: 24, max: 30 } } : false,
+  });
+  pc = new RTCPeerConnection();
+  stream.getTracks().forEach((t) => {
+    const s = pc.addTrack(t, stream);
+    if (t.kind === 'video') {
+      const p = s.getParameters();
+      p.encodings = [{ maxBitrate: 800000 }];
+      s.setParameters(p).catch(() => {});
+    }
+  });
+  if (video) {
+    // Zalo chỉ nhận H.264 — ưu tiên H.264 trong offer.
+    const tr = pc.getTransceivers().find((x) => x.sender.track && x.sender.track.kind === 'video');
+    const caps = RTCRtpSender.getCapabilities('video').codecs;
+    const h264 = caps.filter((c) => c.mimeType === 'video/H264' && /packetization-mode=1/.test(c.sdpFmtpLine || '') && /42e01f/.test(c.sdpFmtpLine || ''));
+    if (tr && h264.length && tr.setCodecPreferences) tr.setCodecPreferences(h264.concat(caps.filter((c) => !h264.includes(c))));
+    $('localV').srcObject = stream;
+    $('videos').hidden = false;
+  }
+  const remoteStream = new MediaStream();
+  $('remote').srcObject = remoteStream;
+  $('remoteV').srcObject = remoteStream;
+  pc.ontrack = (e) => { remoteStream.addTrack(e.track); };
+  pc.onconnectionstatechange = () => log('WebRTC: ' + pc.connectionState);
+  const offer = await pc.createOffer();
+  await pc.setLocalDescription(offer);
+  await new Promise((res) => { if (pc.iceGatheringState === 'complete') return res(); pc.onicegatheringstatechange = () => pc.iceGatheringState === 'complete' && res(); setTimeout(res, 2000); });
+  return pc.localDescription.sdp;
+}
+function closePeer() {
+  $('videos').hidden = true;
+  if (pc) pc.close();
+  if (stream) stream.getTracks().forEach((t) => t.stop());
+  pc = null; stream = null;
+}
+
+async function refresh() {
+  const s = await api('/api/state');
+  const box = $('login');
+  if (s.loggedIn) {
+    box.innerHTML = `Nick: <b>${s.name || ''}</b> <span class="muted">${s.uid}</span> <button id="out">Đăng xuất</button>`;
+    $('out').onclick = async () => { await api('/api/logout', {}); refresh(); };
+    $('dial').hidden = false;
+    (s.calls || []).forEach(show);
+  } else {
+    $('dial').hidden = true;
+    box.innerHTML = s.qr ? `<div>Quét bằng Zalo của nick THỬ:</div><img src="${s.qr}">` :
+      `<div>Chưa đăng nhập nick.</div>${s.qrError ? `<p class="muted">${s.qrError}</p>` : ''}<button class="primary" id="qr">Lấy mã QR</button>`;
+    const b = $('qr');
+    if (b) b.onclick = async () => { await api('/api/qr', {}); refresh(); };
+    setTimeout(refresh, 2000);
+  }
+}
+
+const label = { dialing: 'Đang quay số…', ringing: 'Máy bên kia đang đổ chuông…', incoming: 'Có cuộc gọi đến', connecting: 'Đang kết nối…', connected: 'Đang nói chuyện', ended: 'Đã kết thúc' };
+const reasons = { hangup: 'Mình cúp máy', remote_hangup: 'Bên kia cúp máy', rejected: 'Bên kia từ chối', declined: 'Đã từ chối', busy: 'Máy bận', no_answer: 'Không ai nghe', cancelled: 'Bên gọi đã huỷ', answered_elsewhere: 'Đã nghe trên thiết bị khác', media_timeout: 'Mất tín hiệu âm thanh', failed: 'Lỗi' };
+
+function show(ev) {
+  current = ev;
+  $('call').hidden = false;
+  $('callTitle').textContent = (ev.video ? '📹 ' : '') + (ev.direction === 'in' ? 'Cuộc gọi từ ' : 'Gọi tới ') + (ev.peerName || ev.peer);
+  let text = label[ev.kind] || ev.kind;
+  if (ev.kind === 'ended') text += ' — ' + (reasons[ev.reason] || ev.reason || '') + (ev.durationSec ? ` (${ev.durationSec}s)` : '') + (ev.error ? ': ' + ev.error : '');
+  $('callState').textContent = text;
+  const live = ev.kind !== 'ended';
+  $('acceptBtn').hidden = !(ev.kind === 'incoming');
+  $('rejectBtn').hidden = !(ev.kind === 'incoming');
+  $('hangBtn').hidden = !live || ev.kind === 'incoming';
+  $('muteBtn').hidden = ev.kind !== 'connected';
+  $('camBtn').hidden = !(ev.kind === 'connected' && ev.video);
+  clearInterval(timer);
+  if (ev.kind === 'connected') {
+    const t0 = Date.now() - (ev.durationSec || 0) * 1000;
+    timer = setInterval(() => { $('callState').textContent = 'Đang nói chuyện ' + Math.floor((Date.now() - t0) / 1000) + 's'; }, 1000);
+  }
+  if (!live) closePeer();
+}
+
+async function dial(video) {
+  try {
+    const phone = $('phone').value.trim();
+    const u = await api('/api/lookup', { phone });
+    const peer = u.uid || u.userId;
+    log('Người nhận: ' + (u.display_name || u.zalo_name || '') + ' uid=' + peer);
+    const offer = await newPeer(video);
+    const r = await api('/api/calls', { peer, offer, video });
+    await pc.setRemoteDescription({ type: 'answer', sdp: r.answer });
+    show({ kind: 'dialing', callId: r.callId, direction: 'out', peer, video });
+  } catch (e) { log('Lỗi: ' + e.message); closePeer(); }
+}
+$('callBtn').onclick = () => dial(false);
+$('videoBtn').onclick = () => dial(true);
+$('acceptBtn').onclick = async () => {
+  try {
+    const offer = await newPeer(!!current.video);
+    const r = await api(`/api/calls/${current.callId}/attach`, { offer });
+    await pc.setRemoteDescription({ type: 'answer', sdp: r.answer });
+    await api(`/api/calls/${current.callId}/accept`, {});
+  } catch (e) { log('Lỗi: ' + e.message); }
+};
+$('rejectBtn').onclick = () => api(`/api/calls/${current.callId}/reject`, {}).catch((e) => log(e.message));
+$('hangBtn').onclick = () => api(`/api/calls/${current.callId}/hangup`, {}).catch((e) => log(e.message));
+$('camBtn').onclick = () => {
+  if (!stream) return;
+  const t = stream.getVideoTracks()[0];
+  if (!t) return;
+  t.enabled = !t.enabled;
+  $('camBtn').textContent = t.enabled ? 'Tắt camera' : 'Bật camera';
+};
+$('muteBtn').onclick = () => {
+  if (!stream) return;
+  const t = stream.getAudioTracks()[0];
+  t.enabled = !t.enabled;
+  $('muteBtn').textContent = t.enabled ? 'Tắt mic' : 'Bật mic';
+};
+
+const es = new EventSource('/api/events');
+es.onmessage = (m) => { const ev = JSON.parse(m.data); log(`call ${ev.callId} ${ev.kind} ${ev.reason || ''} ${ev.error || ''}`); show(ev); };
+refresh();
+</script>
+</body>
+</html>
