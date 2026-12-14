@@ -151,6 +151,13 @@ func (c *Call) startMedia(relaySSRC uint32) {
 	}
 	c.media = ms
 	c.connectedAt = time.Now()
+	if ro := c.m.opt.Recording; ro != nil && ro.OnDone != nil && c.rec == nil {
+		if rec, err := newRecorder(ro.Dir, ro.MaxDuration); err == nil {
+			c.rec = rec
+		} else {
+			c.m.logf("call %d không mở được tệp ghi âm: %v", c.id, err)
+		}
+	}
 	c.mu.Unlock()
 
 	_ = ms.relay.SendRaw(zcall.BuildStreamRegister(ms.ssrc, ms.relay.StreamID(), session))
@@ -266,6 +273,7 @@ func (ms *mediaSession) onAudio(srtp []byte) {
 	}
 	ms.lastTS, ms.hasTS = info.Timestamp, true
 	ms.rxMu.Unlock()
+	ms.c.recorder().add(recRemote, info.Payload, info.Timestamp)
 	if w := ms.c.webLeg(); w != nil {
 		w.writeAudio(info.Payload, dur)
 	}

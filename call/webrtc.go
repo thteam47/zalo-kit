@@ -249,6 +249,7 @@ func (c *Call) pumpUplink(remote *webrtc.TrackRemote) {
 		c.mu.Unlock()
 		if ms != nil {
 			ms.sendAudio(pkt.Payload, samples)
+			c.recorder().add(recLocal, pkt.Payload, pkt.Timestamp)
 		}
 	}
 }

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"os"
 	"strconv"
 	"strings"
 	"sync"
@@ -48,6 +49,14 @@ type Call struct {
 	relay *zcall.Relay
 	media *mediaSession
 	web   *webLeg
+	rec   *recorder
+}
+
+// recorder trả bộ ghi âm đang chạy (nil = không ghi).
+func (c *Call) recorder() *recorder {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.rec
 }
 
 func newCall(m *Manager, id uint32, dir, peer string) *Call {
@@ -363,7 +372,8 @@ func (c *Call) finish(reason string, err error, notify bool) {
 			dur = int64(time.Since(c.connectedAt).Seconds())
 		}
 		peerShort, session := c.peerShort, c.session
-		media, web, relay := c.media, c.web, c.relay
+		media, web, relay, rec := c.media, c.web, c.relay, c.rec
+		connectedAt, peerName := c.connectedAt, c.peerName
 		accepted := c.accepted
 		c.mu.Unlock()
 
@@ -414,6 +424,9 @@ func (c *Call) finish(reason string, err error, notify bool) {
 			web.close()
 		}
 		c.m.remove(c)
+		if rec != nil {
+			go c.finishRecording(rec, connectedAt, peerName)
+		}
 		c.emit(EventEnded, func(ev *Event) {
 			ev.Reason, ev.DurationSec = reason, dur
 			if err != nil {
@@ -574,4 +587,27 @@ func orU32(a, b uint32) uint32 {
 		return a
 	}
 	return b
+}
+
+// finishRecording đóng tệp ghi âm và giao cho ứng dụng (chạy trên goroutine riêng).
+func (c *Call) finishRecording(rec *recorder, connectedAt time.Time, peerName string) {
+	ro := c.m.opt.Recording
+	rec.mu.Lock()
+	remote, local, odd := rec.streams[recRemote].packets, rec.streams[recLocal].packets, rec.odd
+	rec.mu.Unlock()
+	dur, size, err := rec.close()
+	if err != nil {
+		c.m.logf("call %d bỏ bản ghi âm: %v", c.id, err)
+		return
+	}
+	c.m.logf("call %d ghi âm xong: %s, %d byte (gói khách %d, mình %d, bỏ %d)", c.id, dur.Round(time.Second), size, remote, local, odd)
+	if ro == nil || ro.OnDone == nil {
+		_ = os.Remove(rec.f.Name())
+		return
+	}
+	ro.OnDone(Recording{
+		CallID: c.ID(), Direction: c.dir, Video: c.Video(), Peer: c.peer, PeerName: peerName,
+		StartedAt: connectedAt, EndedAt: time.Now(), Duration: dur, Path: rec.f.Name(), Bytes: size,
+		RemotePackets: remote, LocalPackets: local,
+	})
 }

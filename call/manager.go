@@ -36,6 +36,8 @@ type Options struct {
 	SelfShort func() uint32
 	// SelfLong trả uid dài của nick — gọi nhóm loại chính mình khỏi danh sách mời.
 	SelfLong func() string
+	// Recording: bật ghi âm cuộc gọi 1-1 (nil = không ghi). Xem record.go.
+	Recording *RecordingOptions
 }
 
 // Loại sự kiện gửi cho ứng dụng.
