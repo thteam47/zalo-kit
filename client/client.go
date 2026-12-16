@@ -67,6 +67,8 @@ type Client struct {
 	mu        sync.Mutex
 	qr        *QRChallenge
 	scanned   QRScan
+	// replay: lấy tin lỡ khi nối lại (nil = tắt) — replay.go.
+	replay *ReplayOptions
 }
 
 func New(opts Options) (*Client, error) {
@@ -291,13 +293,36 @@ func (c *Client) Listen(ctx context.Context, onMessage func(inbound.Message), on
 // và truyền nil có nghĩa là KHÔNG rút channel — xem cảnh báo ở dưới.
 func (c *Client) ListenWithEvents(ctx context.Context, onMessage func(inbound.Message),
 	onEvent func(Event), onError func(error)) error {
+	normalize := func(mid, userID, text string, data *zago.MessageObject, threadID string, tt zago.ThreadType) inbound.Message {
+		msg := normalizeMessage(c.accountID, c.api.UserID(), mid, userID, text, data, threadID, tt, time.Now().UTC())
+		if msg.Type == inbound.MessageSticker && data != nil {
+			msg = c.fillStickerMedia(msg, data.ToMap())
+		}
+		return msg
+	}
+	var replay *replayer
+	if c.replay != nil {
+		replay = newReplayer(c.replay, c.api.RequestReplay, func(page zago.ReplayPage) []inbound.Message {
+			out := make([]inbound.Message, 0, len(page.Messages))
+			for _, m := range page.Messages {
+				out = append(out, normalize(m.MessageID, m.UserID, m.Message, m.Data, m.ThreadID, m.ThreadType))
+			}
+			return out
+		})
+		replayCtx, stop := context.WithCancel(ctx)
+		defer stop()
+		c.api.SetReplayListener(replay.receive)
+		c.api.SetReadyListener(sync.OnceFunc(func() { replay.run(replayCtx) }))
+		defer c.api.SetReplayListener(nil)
+		defer c.api.SetReadyListener(nil)
+	}
 	c.api.SetMessageListener(func(mid, userID, text string, data *zago.MessageObject, threadID string, tt zago.ThreadType) {
 		if onMessage != nil {
-			msg := normalizeMessage(c.accountID, c.api.UserID(), mid, userID, text, data, threadID, tt, time.Now().UTC())
-			if msg.Type == inbound.MessageSticker && data != nil {
-				msg = c.fillStickerMedia(msg, data.ToMap())
-			}
+			msg := normalize(mid, userID, text, data, threadID, tt)
 			onMessage(msg)
+			if replay != nil {
+				replay.live(msg)
+			}
 		}
 	})
 	c.api.SetErrorListener(func(err error, _ int64) {

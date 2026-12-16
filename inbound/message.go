@@ -52,6 +52,8 @@ type Message struct {
 	// MessageDeletion) — KHÔNG phải một tin mới. Bên nhận phải đánh dấu lên tin
 	// đích (giữ nguyên lịch sử), đừng ghi thành một dòng trong hội thoại.
 	Deletion *Deletion
+	// Replayed: tin LỠ lúc mất kết nối, Zalo gửi lại sau khi nối lại (OccurredAt vẫn là giờ khách gửi thật).
+	Replayed bool
 }
 
 // Deletion mô tả tin nào bị rút lại hoặc xoá.
