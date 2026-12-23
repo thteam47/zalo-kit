@@ -49,6 +49,9 @@ func (c *Client) SendMarkdownText(_ context.Context, threadID string, threadType
 	if err != nil {
 		return SendResult{}, fmt.Errorf("send Zalo message: %w", err)
 	}
-	ids := extractIDs(raw)
-	return SendResult{MessageID: ids["msgId"], ClientMessageID: ids["cliMsgId"], Raw: raw}, nil
+	out, err := sendResultOf(raw)
+	if err != nil {
+		return SendResult{}, fmt.Errorf("send Zalo message: %w", err)
+	}
+	return out, nil
 }

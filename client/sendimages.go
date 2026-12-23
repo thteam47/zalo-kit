@@ -58,8 +58,15 @@ func (c *Client) SendImages(ctx context.Context, threadID string, threadType inb
 	c.mu.Unlock()
 	out := make([]SendResult, 0, len(raws))
 	for _, raw := range raws {
-		ids := extractIDs(raw)
-		out = append(out, SendResult{MessageID: ids["msgId"], ClientMessageID: ids["cliMsgId"], Raw: raw})
+		one, rerr := sendResultOf(raw)
+		if rerr != nil {
+			// Ảnh bị Zalo từ chối: dừng ở đây, chỉ trả các ảnh đã đi (như lỗi giữa chừng của za-go).
+			if err == nil {
+				err = rerr
+			}
+			break
+		}
+		out = append(out, one)
 	}
 	if err != nil {
 		return out, fmt.Errorf("send Zalo album (%d/%d sent): %w", len(out), len(images), err)

@@ -382,8 +382,11 @@ func (c *Client) SendText(_ context.Context, threadID string, threadType inbound
 	if err != nil {
 		return SendResult{}, fmt.Errorf("send Zalo message: %w", err)
 	}
-	ids := extractIDs(raw)
-	return SendResult{MessageID: ids["msgId"], ClientMessageID: ids["cliMsgId"], Raw: raw}, nil
+	out, err := sendResultOf(raw)
+	if err != nil {
+		return SendResult{}, fmt.Errorf("send Zalo message: %w", err)
+	}
+	return out, nil
 }
 
 // SendTextQuote gửi tin chữ TRẢ LỜI (trích dẫn) một tin có sẵn.
@@ -408,8 +411,11 @@ func (c *Client) SendTextQuote(_ context.Context, threadID string, threadType in
 	if err != nil {
 		return SendResult{}, fmt.Errorf("send Zalo quote: %w", err)
 	}
-	ids := extractIDs(raw)
-	return SendResult{MessageID: ids["msgId"], ClientMessageID: ids["cliMsgId"], Raw: raw}, nil
+	out, err := sendResultOf(raw)
+	if err != nil {
+		return SendResult{}, fmt.Errorf("send Zalo quote: %w", err)
+	}
+	return out, nil
 }
 
 func quoteInfo(quote inbound.Quote, owner string) zago.QuoteInfo {
