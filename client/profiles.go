@@ -2,6 +2,7 @@ package client
 
 import (
 	"fmt"
+	"reflect"
 	"strconv"
 	"strings"
 	"time"
@@ -34,6 +35,11 @@ type Profile struct {
 	// phổ biến) vẫn chúc sinh nhật được.
 	BirthdayMonthDay string
 	GlobalID         string
+	// RequestType / RequestedAt chỉ có ở ListFriendRequests: Zalo trả CHUNG người đã gửi lời mời ("received") với
+	// người Zalo gợi ý làm quen ("suggested"). Người được gợi ý chưa mời gì cả, không "đồng ý" được. RequestedAt
+	// tính bằng giây.
+	RequestType string
+	RequestedAt int64
 	// GroupRole là vai trong nhóm KHI hồ sơ đến từ GroupMembers: "owner" (chủ/
 	// trưởng nhóm), "admin" (phó nhóm), "member" (thành viên thường). Rỗng khi
 	// không rõ (nhóm nhỏ không kèm vai, hoặc hồ sơ không đến từ quét nhóm). Vai
@@ -107,6 +113,14 @@ func collectProfiles(value any, out map[string]Profile, depth int) {
 		collectProfiles(plain, out, depth+1)
 	case interface{ ToMap() map[string]any }:
 		collectProfiles(current.ToMap(), out, depth+1)
+	default:
+		// Danh bạ bạn bè về dạng lát các kiểu riêng của za-go ([]*worker.User), không phải []any: duyệt theo
+		// hình dạng, kẻo cả danh bạ rơi mất mà không báo lỗi.
+		if list := reflect.ValueOf(value); list.Kind() == reflect.Slice {
+			for i := 0; i < list.Len(); i++ {
+				collectProfiles(list.Index(i).Interface(), out, depth+1)
+			}
+		}
 	}
 }
 

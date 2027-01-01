@@ -3,6 +3,8 @@ package client
 import (
 	"errors"
 	"fmt"
+	"sort"
+	"strconv"
 	"strings"
 )
 
@@ -122,7 +124,46 @@ func (c *Client) ListFriends() ([]Profile, error) {
 
 // ListFriendRequests đọc lời mời kết bạn ĐẾN.
 func (c *Client) ListFriendRequests() ([]Profile, error) {
-	return c.danhSach(func() (any, error) { return c.api.ListFriendRequests() }, "đọc lời mời đến")
+	people, err := c.danhSach(func() (any, error) { return c.api.ListFriendRequests() }, "đọc lời mời đến")
+	if err != nil {
+		return nil, err
+	}
+	markFriendRequests(people)
+	return people, nil
+}
+
+// Giá trị của Profile.RequestType.
+const (
+	FriendRequestReceived  = "received"
+	FriendRequestSuggested = "suggested"
+)
+
+// markFriendRequests phân loại theo recommType của Zalo (2 = lời mời đến, 1 = Zalo gợi ý) rồi xếp lời mời lên đầu,
+// mới nhất trước.
+func markFriendRequests(people []Profile) {
+	for i := range people {
+		kind, _ := firstScalar(people[i].Raw, "recommType")
+		switch kind {
+		case "2":
+			people[i].RequestType = FriendRequestReceived
+		case "1":
+			people[i].RequestType = FriendRequestSuggested
+		}
+		at, _ := firstScalar(people[i].Raw, "recommTime")
+		if value, err := strconv.ParseInt(at, 10, 64); err == nil {
+			if value > 1e11 { // mili giây
+				value /= 1000
+			}
+			people[i].RequestedAt = value
+		}
+	}
+	sort.SliceStable(people, func(i, j int) bool {
+		a, b := people[i], people[j]
+		if (a.RequestType == FriendRequestSuggested) != (b.RequestType == FriendRequestSuggested) {
+			return b.RequestType == FriendRequestSuggested
+		}
+		return a.RequestedAt > b.RequestedAt
+	})
 }
 
 // ListSentFriendRequests đọc lời mời kết bạn MÌNH ĐÃ GỬI.
@@ -150,5 +191,13 @@ func (c *Client) danhSach(goi func() (any, error), viec string) ([]Profile, erro
 	for _, profile := range found {
 		out = append(out, profile)
 	}
+	// found là map nên thứ tự đổi mỗi lần đọc: xếp theo tên để danh sách đứng yên.
+	sort.Slice(out, func(i, j int) bool {
+		a, b := strings.ToLower(out[i].DisplayName), strings.ToLower(out[j].DisplayName)
+		if a != b {
+			return a < b
+		}
+		return out[i].UserID < out[j].UserID
+	})
 	return out, nil
 }
